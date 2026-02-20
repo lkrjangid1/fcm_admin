@@ -1,0 +1,259 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ============================================================
+    // Helper Functions
+    // ============================================================
+
+    // Check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Get user document
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Check if user is admin
+    function isAdmin() {
+      return isAuthenticated() && getUserData().role == 'admin';
+    }
+
+    // Check if user is manager (admin or manager role)
+    function isManager() {
+      return isAuthenticated() && getUserData().role in ['admin', 'manager'];
+    }
+
+    // Check if user is active
+    function isActiveUser() {
+      return isAuthenticated() && getUserData().status == 'active';
+    }
+
+    // Check if user owns the resource
+    function isOwner(resourceData) {
+      return isAuthenticated() && resourceData.createdBy == request.auth.uid;
+    }
+
+    // Validate required fields for audit logging
+    function hasValidAuditFields() {
+      return request.resource.data.keys().hasAll(['createdAt', 'updatedAt']);
+    }
+
+    // ============================================================
+    // Users Collection
+    // ============================================================
+
+    match /users/{userId} {
+      // All authenticated users can read user documents
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Only admins can create users
+      allow create: if isAdmin() &&
+                      request.resource.data.keys().hasAll(['email', 'role', 'status']) &&
+                      request.resource.data.role in ['admin', 'manager', 'viewer'];
+
+      // Admins can update any user, users can update their own lastActivityAt
+      allow update: if isAdmin() ||
+                      (isAuthenticated() &&
+                       request.auth.uid == userId &&
+                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActivityAt', 'updatedAt']));
+
+      // Only admins can delete users
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // Notifications Collection
+    // ============================================================
+
+    match /notifications/{notificationId} {
+      // All authenticated active users can read notifications
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Managers can create and update notifications
+      allow create: if isManager() &&
+                      request.resource.data.keys().hasAll(['title', 'body', 'status', 'type']) &&
+                      request.resource.data.status in ['draft', 'active', 'archived'] &&
+                      hasValidAuditFields();
+
+      allow update: if isManager() &&
+                      request.resource.data.status in ['draft', 'active', 'archived'];
+
+      // Only admins can delete notifications
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // Campaigns Collection
+    // ============================================================
+
+    match /campaigns/{campaignId} {
+      // All authenticated active users can read campaigns
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Managers can create campaigns
+      allow create: if isManager() &&
+                      request.resource.data.keys().hasAll(['name', 'notificationId', 'targeting', 'scheduling', 'status']) &&
+                      request.resource.data.status in ['draft', 'scheduled', 'processing', 'sent', 'failed', 'cancelled', 'paused'] &&
+                      hasValidAuditFields();
+
+      // Managers can update campaigns
+      allow update: if isManager();
+
+      // Only admins can delete campaigns
+      allow delete: if isAdmin();
+
+      // Subcollection: executions
+      match /executions/{executionId} {
+        allow read: if isAuthenticated() && isActiveUser();
+        allow write: if false; // Server-side only
+      }
+
+      // Subcollection: delivery_batches
+      match /delivery_batches/{batchId} {
+        allow read: if isAuthenticated() && isActiveUser();
+        allow write: if false; // Server-side only
+      }
+    }
+
+    // ============================================================
+    // Schedules Collection
+    // ============================================================
+
+    match /schedules/{scheduleId} {
+      // All authenticated active users can read schedules
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Managers can create schedules
+      allow create: if isManager() &&
+                      request.resource.data.keys().hasAll(['name', 'notificationId', 'targeting', 'schedule', 'status', 'enabled']) &&
+                      request.resource.data.status in ['active', 'paused', 'completed', 'cancelled'] &&
+                      hasValidAuditFields();
+
+      // Managers can update schedules
+      allow update: if isManager();
+
+      // Only admins can delete schedules
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // Segments Collection
+    // ============================================================
+
+    match /segments/{segmentId} {
+      // All authenticated active users can read segments
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Managers can create segments
+      allow create: if isManager() &&
+                      request.resource.data.keys().hasAll(['name', 'rules', 'status']) &&
+                      request.resource.data.status in ['active', 'archived'] &&
+                      hasValidAuditFields();
+
+      // Managers can update segments
+      allow update: if isManager();
+
+      // Only admins can delete segments
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // Topics Collection
+    // ============================================================
+
+    match /topics/{topicId} {
+      // All authenticated active users can read topics
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // Managers can create topics
+      allow create: if isManager() &&
+                      request.resource.data.keys().hasAll(['displayName', 'status']) &&
+                      request.resource.data.status in ['active', 'archived'] &&
+                      hasValidAuditFields();
+
+      // Managers can update topics
+      allow update: if isManager();
+
+      // Only admins can delete topics
+      allow delete: if isAdmin();
+
+      // Subcollection: subscribers (optional)
+      match /subscribers/{subscriberId} {
+        allow read: if isAuthenticated() && isActiveUser();
+        allow write: if false; // Server-side only
+      }
+    }
+
+    // ============================================================
+    // Delivery Logs Collection
+    // ============================================================
+
+    match /delivery_logs/{logId} {
+      // All authenticated active users can read delivery logs
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // No one can write delivery logs (server-side only)
+      allow write: if false;
+    }
+
+    // ============================================================
+    // Audit Logs Collection
+    // ============================================================
+
+    match /audit_logs/{auditId} {
+      // Only admins can read audit logs
+      allow read: if isAdmin();
+
+      // No one can write audit logs (server-side only)
+      allow write: if false;
+    }
+
+    // ============================================================
+    // Device Tokens Collection
+    // ============================================================
+
+    match /device_tokens/{tokenId} {
+      // Managers and admins can read device tokens
+      allow read: if isManager();
+
+      // Users can create/update their own device tokens
+      allow create, update: if isAuthenticated() &&
+                              request.resource.data.userId == request.auth.uid;
+
+      // Only admins can delete device tokens
+      allow delete: if isAdmin();
+    }
+
+    // ============================================================
+    // Analytics Collections
+    // ============================================================
+
+    match /analytics_daily/{docId} {
+      // All authenticated active users can read analytics
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // No one can write analytics (server-side only)
+      allow write: if false;
+    }
+
+    match /analytics_monthly/{docId} {
+      // All authenticated active users can read analytics
+      allow read: if isAuthenticated() && isActiveUser();
+
+      // No one can write analytics (server-side only)
+      allow write: if false;
+    }
+
+    // ============================================================
+    // Default Rule - Deny All
+    // ============================================================
+
+    // Deny all other access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
